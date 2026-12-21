@@ -122,14 +122,22 @@ function handle(m) {
       c.querySelector(".ms").textContent = `${m.ai_ms}ms`;
       c.querySelector(".body").innerHTML = `
         <div class="tr">${esc(m.translation)}</div>
-        <div class="mean">${esc(m.meaning)}</div>
-        <ul class="replies">${m.replies.map((r, i) => `
+        ${m.meaning ? `<div class="mean">${esc(m.meaning)}</div>` : ""}
+        <ul class="replies"><div class="pending">replies&hellip;</div></ul>`;
+      setLatest(m.id);
+      break;
+    }
+    case "replies": {
+      const c = cards.get(m.id);
+      const ul = c?.querySelector(".replies");
+      if (!ul) break;
+      ul.innerHTML = m.replies.map((r, i) => `
           <li data-text="${esc(r.text)}">
             <span class="k">${i + 1}</span><span class="rt">${esc(r.text)}</span><span class="vibe">${esc(r.vibe)}</span>
             <span class="sub">${r.romanized ? esc(r.romanized) + " · " : ""}${esc(r.english)}</span>
-          </li>`).join("")}</ul>`;
-      c.querySelectorAll(".replies li").forEach((li) => li.onclick = () => copy(li));
-      setLatest(m.id);
+          </li>`).join("");
+      ul.querySelectorAll("li").forEach((li) => li.onclick = () => copy(li));
+      c.querySelector(".ms").textContent += ` · replies ${m.reply_ms}ms`;
       break;
     }
     case "composed": {

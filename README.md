@@ -9,14 +9,14 @@ A real-time interpreter for game voice chat (Windows). It listens to whatever yo
 - **A "say something" box**: type in English and get it back in their language, the way a player would say it. Start with `french: ...` to pick a language yourself.
 
 ```
-game audio ─► WASAPI loopback ─► VAD (cuts sentences) ─► Gemini 3.5 Flash-Lite (audio in)
-                                                         hears + detects language + translates
-                                                         + meaning + replies, in ONE call
-                                                                     │
-                                  UI window ◄── websocket ◄──────────┘
+game audio ─► WASAPI loopback ─► VAD ─► clean-up (anti-aliased 16 kHz, high-pass, volume) ─┐
+                                                                                            ▼
+                         ┌── Gemini call A: exact transcript + language + translation ── shown first
+   same clip, parallel ──┤
+                         └── Gemini call B: 6-8 replies in their language ────────────── shown when ready
 ```
 
-Only one API key is needed (Gemini). Each card shows how long the AI took.
+Only one API key is needed (Gemini). Each card shows how long the translation and the replies took.
 
 ## Setup
 
@@ -59,8 +59,12 @@ After `OVERLAY_HIDE_SECONDS` without new speech, the card shrinks to a small sta
 | `USER_LANGUAGE` | English | Language used for translations and explanations |
 | `GEMINI_MODEL` | gemini-3.5-flash-lite | Fastest. `gemini-3.8-flash` is smarter with slang but slower |
 | `GEMINI_THINKING` | minimal | `minimal` is quickest. `low`/`medium`/`high` think more (3.8 Flash needs `low` or higher) |
+| `GAME` | *(blank)* | **Set this.** The game you're playing (e.g. `Valorant`), so callouts and map/agent names are heard correctly |
+| `EXPECTED_LANGUAGES` | *(blank)* | **Set this.** Languages you usually hear (e.g. `Russian, Portuguese`). Helps with short clips |
+| `GEMINI_REPLY_MODEL` | *(same)* | Use a different model just for the replies, e.g. `gemini-3.8-flash` for better replies while the translation stays fast |
 | `AUDIO_DEVICE` | *(blank)* | Blank = loopback of your default output. `python -m live_translate --list-devices` lists the others (pick a mic to translate people in the room) |
-| `SILENCE_MS` | 600 | Pause length that ends a sentence |
+| `SILENCE_MS` | 700 | Pause length that ends a sentence. Raise it if long sentences get split |
+| `MAX_SEGMENT_SECONDS` | 20 | Longest clip. A longer monologue is split at its quietest point |
 | `VAD_SENSITIVITY` | 3.0 | Raise it if game sounds trigger cards |
 | `OVERLAY_POSITION` | top-right | `top-right`, `top-left`, `middle-right`, `middle-left` |
 | `OVERLAY_SCALE` / `OVERLAY_WIDTH` / `OVERLAY_OPACITY` | 1.0 / 380 / 0.88 | Size and see-through level of the overlay |
@@ -73,4 +77,5 @@ Flags: `--no-window` (no second-monitor window), `--no-overlay`, `--port 9000`, 
 
 - If you play through a headset, the default device already captures your teammates' voices. Your own mic isn't captured, so it won't translate you.
 - Clips that turn out to be only game sounds are dropped automatically. If loud games still cause too many, raise `VAD_SENSITIVITY`, or route voice chat to its own output device and set `AUDIO_DEVICE` to that device's loopback.
-- The app keeps the last few lines of conversation as context, so replies follow the conversation.
+- The app keeps the last few lines of conversation as context, so replies follow the conversation, and a sentence that was split in two is still understood.
+- **Accuracy checklist:** set `GAME` and `EXPECTED_LANGUAGES`, keep game volume lower than voice chat, and if a language is still often misheard, try `GEMINI_MODEL=gemini-3.8-flash` with `GEMINI_THINKING=low`. It's slower but hears better.

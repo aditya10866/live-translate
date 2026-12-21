@@ -41,15 +41,19 @@ def create_app() -> FastAPI:
     device = os.getenv("AUDIO_DEVICE")
     capture = SpeechCapture(
         device=int(device) if device not in (None, "") else None,
-        silence_ms=int(os.getenv("SILENCE_MS", "600")),
+        silence_ms=int(os.getenv("SILENCE_MS", "700")),
+        max_seconds=float(os.getenv("MAX_SEGMENT_SECONDS", "20")),
         sensitivity=float(os.getenv("VAD_SENSITIVITY", "3.0")),
     )
     brain = Brain(
         model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+        reply_model=os.getenv("GEMINI_REPLY_MODEL") or None,
         user_language=os.getenv("USER_LANGUAGE", "English"),
         thinking_level=os.getenv("GEMINI_THINKING", "minimal"),
+        game=os.getenv("GAME", ""),
+        expected_languages=os.getenv("EXPECTED_LANGUAGES", ""),
     )
-    # Default: Gemini listens to the audio itself (one call). Optional: a separate STT (Groq Whisper).
+    # Default: Gemini listens to the audio itself. Optional: a separate STT (Groq Whisper) first.
     stt = None
     if os.getenv("STT_PROVIDER", "gemini").lower() == "groq":
         from .stt import SpeechToText
@@ -60,25 +64,34 @@ def create_app() -> FastAPI:
     async def handle_segment(seg) -> None:
         mid = next(ids)
         t0 = time.perf_counter()
+        ms = lambda: int((time.perf_counter() - t0) * 1000)  # noqa: E731
         try:
             if stt is not None:
                 tr = await asyncio.to_thread(stt.transcribe, seg.wav_bytes)
                 if tr is None:
                     return
                 await hub.send({"type": "heard", "id": mid, "text": tr.text, "stt_lang": tr.language})
-                a = await asyncio.to_thread(brain.analyze, None, tr.text, tr.language)
+                contents = brain.build(transcript=tr.text, stt_language=tr.language)
             else:
                 await hub.send({"type": "heard", "id": mid, "text": f"({seg.duration:.1f}s of speech)", "stt_lang": ""})
-                a = await asyncio.to_thread(brain.analyze, seg.wav_bytes)
-            if a is None:
-                await hub.send({"type": "error", "id": mid, "message": "AI returned nothing for this line."})
+                contents = brain.build(wav_bytes=seg.wav_bytes)
+
+            # Both calls start now; the translation (small output) usually lands well before the replies.
+            u_task = asyncio.create_task(asyncio.to_thread(brain.understand, contents))
+            r_task = asyncio.create_task(asyncio.to_thread(brain.suggest, contents))
+
+            u = await u_task
+            if u is None or not u.is_speech:
+                r_task.cancel()
+                await hub.send({"type": "drop", "id": mid} if u else
+                               {"type": "error", "id": mid, "message": "AI returned nothing for this line."})
                 return
-            if not a.is_speech:
-                await hub.send({"type": "drop", "id": mid})
-                return
-            state["last_lang"] = a.language
-            await hub.send({"type": "analysis", "id": mid, **a.model_dump(),
-                            "ai_ms": int((time.perf_counter() - t0) * 1000)})
+            state["last_lang"] = u.language
+            await hub.send({"type": "analysis", "id": mid, **u.model_dump(), "ai_ms": ms()})
+
+            replies = await r_task
+            await hub.send({"type": "replies", "id": mid, "replies": [r.model_dump() for r in replies],
+                            "reply_ms": ms()})
         except Exception as e:  # keep the pipeline alive no matter what
             traceback.print_exc()
             await hub.send({"type": "error", "id": mid, "message": f"{type(e).__name__}: {e}"})
@@ -98,6 +111,7 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         capture.start()
+        asyncio.create_task(asyncio.to_thread(brain.warm_up))
         tasks = [asyncio.create_task(pump()), asyncio.create_task(meter())]
         yield
         capture.stop()

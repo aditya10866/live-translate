@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import numpy as np
 import pyaudiowpatch as pyaudio
 
-TARGET_RATE = 16_000  # Whisper's native rate; keeps uploads tiny and fast
+TARGET_RATE = 16_000  # what speech models actually use; keeps uploads small
 
 
 @dataclass
@@ -59,14 +59,40 @@ def _default_loopback(pa: pyaudio.PyAudio) -> dict:
     )
 
 
-def _to_mono_16k(raw: bytes, channels: int, rate: int) -> np.ndarray:
+def _to_mono(raw: bytes, channels: int) -> np.ndarray:
     x = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
     if channels > 1:
         x = x.reshape(-1, channels).mean(axis=1)
-    if rate != TARGET_RATE and len(x):
-        n = int(len(x) * TARGET_RATE / rate)
-        x = np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x)
-    return x.astype(np.float32)
+    return x
+
+
+def prepare_speech(x: np.ndarray, rate: int) -> np.ndarray:
+    """Turn a raw segment into clean 16 kHz speech for the model.
+
+    One FFT pass does all of it:
+      * band-limited resample (no aliasing: noise above 8 kHz is removed, not folded into the voice band)
+      * high-pass at 80 Hz (drops rumble, explosions' low end, DC offset)
+    then volume is normalised so quiet teammates are as clear as loud ones.
+    """
+    if len(x) == 0:
+        return x
+    n_out = int(round(len(x) * TARGET_RATE / rate))
+    spec = np.fft.rfft(x)
+    keep = n_out // 2 + 1
+    spec = spec[:keep] if len(spec) >= keep else np.pad(spec, (0, keep - len(spec)))
+    freqs = np.fft.rfftfreq(len(x), 1 / rate)[: len(spec)]
+    spec[freqs < 80] = 0
+    # taper 7.6-8 kHz so the cutoff does not ring
+    edge = freqs > 7600
+    spec[edge] *= np.linspace(1, 0, edge.sum()) if edge.any() else 1
+    y = np.fft.irfft(spec, n_out) * (n_out / len(x))
+
+    rms = float(np.sqrt(np.mean(y**2))) or 1e-9
+    y = y * min(0.1 / rms, 30.0)  # target ~-20 dBFS, at most +30 dB of gain
+    peak = float(np.max(np.abs(y))) or 1e-9
+    if peak > 0.97:
+        y = y * (0.97 / peak)
+    return y.astype(np.float32)
 
 
 def _encode_wav(x: np.ndarray) -> bytes:
@@ -83,7 +109,9 @@ def _encode_wav(x: np.ndarray) -> bytes:
 class SpeechCapture:
     """Background thread that pushes finished speech Segments onto a queue.
 
-    VAD: a frame is 'speech' when its RMS clears an adaptive noise floor.
+    VAD with hysteresis: speech must clear a higher bar to START a segment,
+    but only a lower bar to CONTINUE one, so soft word endings and short
+    breaths inside a long sentence don't chop it into pieces.
     A segment ends after `silence_ms` of quiet or `max_seconds` of audio.
     """
 
@@ -92,9 +120,9 @@ class SpeechCapture:
     def __init__(
         self,
         device: int | None = None,
-        silence_ms: int = 600,
-        min_speech_ms: int = 350,
-        max_seconds: float = 12.0,
+        silence_ms: int = 700,
+        min_speech_ms: int = 300,
+        max_seconds: float = 20.0,
         sensitivity: float = 3.0,
     ):
         self.device = device
@@ -151,10 +179,14 @@ class SpeechCapture:
         finally:
             pa.terminate()
 
+    def _emit(self, frames: list[np.ndarray], rate: int, started: float) -> None:
+        audio = prepare_speech(np.concatenate(frames), rate)
+        self.segments.put(Segment(_encode_wav(audio), len(audio) / TARGET_RATE, started))
+
     def _loop(self, stream, fpb: int, channels: int, rate: int) -> None:
         noise_floor = 0.004
         speech: list[np.ndarray] = []
-        preroll: list[np.ndarray] = []  # keep ~300ms before speech starts
+        preroll: list[np.ndarray] = []  # keep ~450ms before speech starts (first syllable)
         silent_frames = 0
         speech_frames = 0
         seg_start = 0.0
@@ -164,7 +196,7 @@ class SpeechCapture:
 
         while not self._stop.is_set():
             raw = stream.read(fpb, exception_on_overflow=False)
-            frame = _to_mono_16k(raw, channels, rate)
+            frame = _to_mono(raw, channels)
             rms = float(np.sqrt(np.mean(frame**2))) if len(frame) else 0.0
             self.level = min(1.0, rms * 12)
 
@@ -172,37 +204,35 @@ class SpeechCapture:
                 speech.clear()
                 continue
 
-            is_speech = rms > max(0.006, noise_floor * self.sensitivity)
+            start_bar = max(0.006, noise_floor * self.sensitivity)
+            keep_bar = start_bar * 0.55
             if not speech:
-                # slowly track background noise while idle
-                noise_floor = 0.98 * noise_floor + 0.02 * rms
+                noise_floor = 0.98 * noise_floor + 0.02 * rms  # track background noise while idle
                 preroll.append(frame)
-                preroll = preroll[-10:]
-                if is_speech:
-                    speech = preroll + []
-                    preroll = []
+                preroll = preroll[-15:]
+                if rms > start_bar:
+                    speech, preroll = preroll, []
                     seg_start = time.time()
                     silent_frames = 0
                     speech_frames = 1
                 continue
 
             speech.append(frame)
-            if is_speech:
+            if rms > keep_bar:
                 speech_frames += 1
                 silent_frames = 0
             else:
                 silent_frames += 1
 
-            if silent_frames >= silence_limit or len(speech) >= max_frames:
+            if silent_frames >= silence_limit:
                 if speech_frames >= min_frames:
-                    audio = np.concatenate(speech)
-                    self.segments.put(
-                        Segment(
-                            wav_bytes=_encode_wav(audio),
-                            duration=len(audio) / TARGET_RATE,
-                            started_at=seg_start,
-                        )
-                    )
-                speech = []
-                speech_frames = 0
-                silent_frames = 0
+                    # trim most of the trailing silence; keep ~150ms
+                    self._emit(speech[: len(speech) - max(0, silent_frames - 5)], rate, seg_start)
+                speech, speech_frames, silent_frames = [], 0, 0
+            elif len(speech) >= max_frames:
+                # Very long monologue: cut at the quietest recent frame, carry the rest over.
+                tail = speech[-40:]
+                cut = len(speech) - len(tail) + int(np.argmin([np.mean(f**2) for f in tail]))
+                self._emit(speech[:cut], rate, seg_start)
+                speech = speech[cut:]
+                seg_start = time.time()

@@ -226,6 +226,8 @@ class Overlay:
         self._label(a.get("translation", ""), self.f_main, FG, (0, 0))
         if a.get("meaning"):
             self._label(a["meaning"], self.f_sub, ACCENT, (0, 4))
+        if "replies" not in a:
+            self._label("replies…", self.f_sub, MUTED, (2, 0))
         for i, r in enumerate(a.get("replies", [])[:8], 1):
             row = tk.Frame(self.body, bg=BG)
             row.pack(fill="x", pady=(2, 0))
@@ -270,6 +272,8 @@ class Overlay:
             elif t == "analysis":
                 self.last_activity = time.time()
                 self.render(m)
+            elif t == "replies" and self.current and self.current.get("id") == m.get("id"):
+                self.render({**self.current, "replies": m.get("replies", [])})
             elif t == "error" and m.get("id"):
                 self._set_header(f"error: {m.get('message', '')[:80]}", "#ff8a8a")
         elif kind == "hotkey":
