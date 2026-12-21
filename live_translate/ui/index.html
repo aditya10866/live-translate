@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Translate</title>
+<style>
+  :root {
+    --bg: #0e0f12; --panel: #16181d; --line: #24272e; --text: #e8e9ec; --muted: #8b8f99;
+    --accent: #7cc4ff; --ok: #5bd69a; --warn: #f2b45a; --bad: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.4 "Segoe UI", system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; }
+
+  header { display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+    border-bottom: 1px solid var(--line); -webkit-app-region: drag; user-select: none; }
+  header button { -webkit-app-region: no-drag; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); flex: none; }
+  .dot.on { background: var(--ok); }
+  .meter { flex: 1; height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+  .meter i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .08s; }
+  .dev { color: var(--muted); font-size: 11px; max-width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  button { background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+
+  #feed { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+  .empty { color: var(--muted); text-align: center; margin-top: 30vh; font-size: 13px; }
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .card.latest { border-color: #34506a; }
+  .top { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+  .lang { color: var(--text); font-weight: 600; }
+  .tone { margin-left: auto; padding: 1px 7px; border-radius: 99px; background: var(--line); font-size: 11px; }
+  .tone.hostile, .tone.annoyed { background: #4a2326; color: #ffb3b3; }
+  .tone.urgent { background: #4a3a1e; color: var(--warn); }
+  .tone.friendly, .tone.joking { background: #1e3a2c; color: var(--ok); }
+  .orig { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  .tr { font-size: 17px; font-weight: 600; margin-top: 2px; }
+  .mean { color: var(--accent); font-size: 12.5px; margin-top: 4px; }
+  .pending { color: var(--muted); font-style: italic; margin-top: 4px; }
+
+  .replies { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .replies li { display: grid; grid-template-columns: 18px 1fr auto; gap: 2px 8px; padding: 6px 8px;
+    border-radius: 7px; background: #1b1e24; cursor: pointer; border: 1px solid transparent; }
+  .replies li:hover { border-color: var(--accent); }
+  .replies li.copied { border-color: var(--ok); }
+  .k { color: var(--muted); font-size: 11px; padding-top: 2px; }
+  .rt { font-weight: 500; }
+  .vibe { color: var(--muted); font-size: 10.5px; align-self: center; }
+  .sub { grid-column: 2 / 4; color: var(--muted); font-size: 11.5px; }
+  .err { color: var(--bad); font-size: 12px; margin-top: 4px; }
+  .ms { font-size: 10.5px; }
+
+  footer { border-top: 1px solid var(--line); padding: 8px 12px; }
+  form { display: flex; gap: 8px; }
+  input { flex: 1; background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 7px; padding: 7px 10px; font: inherit; outline: none; }
+  input:focus { border-color: var(--accent); }
+  #composed { margin-top: 6px; cursor: pointer; display: none; }
+  #composed .rt { font-size: 15px; }
+  .hint { color: var(--muted); font-size: 11px; margin-top: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot" title="connection"></span>
+  <div class="meter"><i id="lvl"></i></div>
+  <span class="dev" id="dev"></span>
+  <button id="pause">Pause</button>
+  <button id="clear" title="Clear feed">Clear</button>
+</header>
+
+<main id="feed"><div class="empty" id="empty">Listening&hellip; when someone talks in voice chat, it shows up here.</div></main>
+
+<footer>
+  <form id="compose">
+    <input id="say" placeholder="Type what you want to say &rarr; translated to their language" autocomplete="off">
+  </form>
+  <div id="composed"></div>
+  <div class="hint">Click a reply (or press 1&ndash;8) to copy it &middot; Enter translates what you typed</div>
+</footer>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const feed = $("feed"), cards = new Map();
+let ws, paused = false, latestId = null, lastLang = null;
+const MAX_CARDS = 20;
+
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onopen = () => $("dot").classList.add("on");
+  ws.onclose = () => { $("dot").classList.remove("on"); setTimeout(connect, 1000); };
+  ws.onmessage = (e) => handle(JSON.parse(e.data));
+}
+
+function handle(m) {
+  switch (m.type) {
+    case "level":
+      $("lvl").style.width = `${Math.round(m.level * 100)}%`;
+      $("dev").textContent = m.device || "";
+      paused = m.paused; $("pause").textContent = paused ? "Resume" : "Pause";
+      break;
+    case "heard": {
+      const c = card(m.id);
+      c.querySelector(".orig").textContent = m.text;
+      c.querySelector(".lang").textContent = cap(m.stt_lang);
+      c.querySelector(".body").innerHTML = `<div class="pending">translating&hellip;</div>`;
+      break;
+    }
+    case "analysis": {
+      const c = card(m.id);
+      lastLang = m.language;
+      c.querySelector(".lang").textContent = `${m.flag} ${m.language}`;
+      c.querySelector(".tone").textContent = m.tone;
+      c.querySelector(".tone").className = `tone ${m.tone}`;
+      c.querySelector(".ms").textContent = `${m.ai_ms}ms${m.fast ? " ⚡" : ""}`;
+      c.querySelector(".body").innerHTML = `
+        <div class="tr">${esc(m.translation)}</div>
+        <div class="mean">${esc(m.meaning)}</div>
+        <ul class="replies">${m.replies.map((r, i) => `
+          <li data-text="${esc(r.text)}">
+            <span class="k">${i + 1}</span><span class="rt">${esc(r.text)}</span><span class="vibe">${esc(r.vibe)}</span>
+            <span class="sub">${r.romanized ? esc(r.romanized) + " · " : ""}${esc(r.english)}</span>
+          </li>`).join("")}</ul>`;
+      c.querySelectorAll(".replies li").forEach((li) => li.onclick = () => copy(li));
+      setLatest(m.id);
+      break;
+    }
+    case "composed": {
+      const el = $("composed");
+      el.style.display = "block";
+      el.innerHTML = `<div class="replies"><li data-text="${esc(m.text)}" style="display:grid">
+        <span class="k">&rarr;</span><span class="rt">${esc(m.text)}</span><span class="vibe">${esc(m.language)}</span>
+        ${m.romanized ? `<span class="sub">${esc(m.romanized)}</span>` : ""}</li></div>`;
+      el.querySelector("li").onclick = (ev) => copy(ev.currentTarget, false);
+      break;
+    }
+    case "error":
+      if (m.id && cards.has(m.id)) card(m.id).querySelector(".body").innerHTML = `<div class="err">${esc(m.message)}</div>`;
+      else console.warn(m.message);
+      break;
+  }
+}
+
+function card(id) {
+  if (cards.has(id)) return cards.get(id);
+  $("empty")?.remove();
+  const c = document.createElement("div");
+  c.className = "card";
+  c.innerHTML = `<div class="top"><span class="lang"></span><span class="ms"></span><span class="tone"></span></div>
+                 <div class="orig"></div><div class="body"></div>`;
+  feed.prepend(c);
+  cards.set(id, c);
+  while (cards.size > MAX_CARDS) { const [k, v] = cards.entries().next().value; v.remove(); cards.delete(k); }
+  return c;
+}
+
+function setLatest(id) {
+  cards.forEach((c) => c.classList.remove("latest"));
+  cards.get(id)?.classList.add("latest");
+  latestId = id;
+}
+
+async function copy(li, report = true) {
+  const text = li.dataset.text;
+  try { await navigator.clipboard.writeText(text); } catch {}
+  li.classList.add("copied");
+  setTimeout(() => li.classList.remove("copied"), 700);
+  if (report) ws?.send(JSON.stringify({ type: "used_reply", text }));
+}
+
+const cap = (s) => s ? s[0].toUpperCase() + s.slice(1) : "";
+
+$("pause").onclick = () => ws?.send(JSON.stringify({ type: "pause", paused: !paused }));
+$("clear").onclick = () => { cards.forEach((c) => c.remove()); cards.clear(); };
+$("compose").onsubmit = (e) => {
+  e.preventDefault();
+  const text = $("say").value.trim();
+  if (!text) return;
+  $("composed").style.display = "block";
+  $("composed").innerHTML = `<div class="pending">translating&hellip;</div>`;
+  ws?.send(JSON.stringify({ type: "compose", text, language: lastLang }));
+  $("say").value = "";
+};
+document.addEventListener("keydown", (e) => {
+  if (document.activeElement === $("say") || !latestId) return;
+  const n = parseInt(e.key, 10);
+  if (n >= 1 && n <= 9) {
+    const li = cards.get(latestId)?.querySelectorAll(".replies li")[n - 1];
+    if (li) copy(li);
+  }
+});
+connect();
+</script>
+</body>
+</html>

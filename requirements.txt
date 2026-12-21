@@ -1,0 +1,8 @@
+anthropic>=2.23
+groq>=1.7
+fastapi>=0.115
+uvicorn[standard]>=0.30
+PyAudioWPatch>=0.2.12
+numpy>=1.26
+python-dotenv>=1.0
+pydantic>=2.7
