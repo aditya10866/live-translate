@@ -77,7 +77,7 @@
 
 <footer>
   <form id="compose">
-    <input id="say" placeholder="Type what you want to say &rarr; translated to their language" autocomplete="off">
+    <input id="say" placeholder="Type what you want to say (or &quot;french: nice shot&quot;) &rarr; their language" autocomplete="off">
   </form>
   <div id="composed"></div>
   <div class="hint">Click a reply (or press 1&ndash;8) to copy it &middot; Enter translates what you typed</div>
@@ -109,16 +109,17 @@ function handle(m) {
       const c = card(m.id);
       c.querySelector(".orig").textContent = m.text;
       c.querySelector(".lang").textContent = cap(m.stt_lang);
-      c.querySelector(".body").innerHTML = `<div class="pending">translating&hellip;</div>`;
+      c.querySelector(".body").innerHTML = `<div class="pending">${m.stt_lang ? "translating" : "listening"}&hellip;</div>`;
       break;
     }
     case "analysis": {
       const c = card(m.id);
       lastLang = m.language;
       c.querySelector(".lang").textContent = `${m.flag} ${m.language}`;
+      c.querySelector(".orig").textContent = m.heard;
       c.querySelector(".tone").textContent = m.tone;
       c.querySelector(".tone").className = `tone ${m.tone}`;
-      c.querySelector(".ms").textContent = `${m.ai_ms}ms${m.fast ? " ⚡" : ""}`;
+      c.querySelector(".ms").textContent = `${m.ai_ms}ms`;
       c.querySelector(".body").innerHTML = `
         <div class="tr">${esc(m.translation)}</div>
         <div class="mean">${esc(m.meaning)}</div>
@@ -140,6 +141,9 @@ function handle(m) {
       el.querySelector("li").onclick = (ev) => copy(ev.currentTarget, false);
       break;
     }
+    case "drop":
+      if (cards.has(m.id)) { cards.get(m.id).remove(); cards.delete(m.id); }
+      break;
     case "error":
       if (m.id && cards.has(m.id)) card(m.id).querySelector(".body").innerHTML = `<div class="err">${esc(m.message)}</div>`;
       else console.warn(m.message);

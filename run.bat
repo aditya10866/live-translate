@@ -7,7 +7,7 @@ if not exist .venv (
 )
 if not exist .env (
   copy .env.example .env >nul
-  echo Created .env - add your GROQ_API_KEY ^(and ANTHROPIC_API_KEY or run "ant auth login"^), then run again.
+  echo Created .env - add your GEMINI_API_KEY, then run again.
   notepad .env
   exit /b
 )

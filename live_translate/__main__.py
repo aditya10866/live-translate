@@ -51,8 +51,10 @@ def main() -> None:
         print("\nSet AUDIO_DEVICE=<index> in .env to pick one (default: loopback of your default output).")
         return
 
-    if not os.getenv("GROQ_API_KEY"):
-        sys.exit("GROQ_API_KEY is missing. Copy .env.example to .env and add your Groq key (free at console.groq.com).")
+    if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+        sys.exit("GEMINI_API_KEY is missing. Copy .env.example to .env and add your key (free at https://aistudio.google.com/apikey).")
+    if os.getenv("STT_PROVIDER", "gemini").lower() == "groq" and not os.getenv("GROQ_API_KEY"):
+        sys.exit("STT_PROVIDER=groq but GROQ_API_KEY is missing.")
 
     import uvicorn
 

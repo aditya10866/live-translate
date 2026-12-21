@@ -1,10 +1,11 @@
-"""Glue: capture -> STT -> Claude, pushed to the UI over a websocket."""
+"""Glue: capture -> Gemini (optionally Groq STT first), pushed to the UI over a websocket."""
 
 from __future__ import annotations
 
 import asyncio
 import itertools
 import os
+import re
 import time
 import traceback
 from contextlib import asynccontextmanager
@@ -15,8 +16,6 @@ from fastapi.responses import FileResponse
 
 from .audio import SpeechCapture
 from .brain import Brain
-from .stt import SpeechToText
-
 UI_FILE = Path(__file__).parent / "ui" / "index.html"
 
 
@@ -45,33 +44,41 @@ def create_app() -> FastAPI:
         silence_ms=int(os.getenv("SILENCE_MS", "600")),
         sensitivity=float(os.getenv("VAD_SENSITIVITY", "3.0")),
     )
-    stt = SpeechToText(model=os.getenv("STT_MODEL", "whisper-large-v3-turbo"))
     brain = Brain(
-        model=os.getenv("CLAUDE_MODEL", "claude-opus-5-5"),
+        model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
         user_language=os.getenv("USER_LANGUAGE", "English"),
-        fast_mode=os.getenv("FAST_MODE", "1") not in ("0", "false", "False"),
-        effort=os.getenv("CLAUDE_EFFORT", "low"),
+        thinking_level=os.getenv("GEMINI_THINKING", "minimal"),
     )
-    state = {"last_lang": "English"}
+    # Default: Gemini listens to the audio itself (one call). Optional: a separate STT (Groq Whisper).
+    stt = None
+    if os.getenv("STT_PROVIDER", "gemini").lower() == "groq":
+        from .stt import SpeechToText
+
+        stt = SpeechToText(model=os.getenv("STT_MODEL", "whisper-large-v3-turbo"))
+    state = {"last_lang": None}
 
     async def handle_segment(seg) -> None:
         mid = next(ids)
         t0 = time.perf_counter()
         try:
-            tr = await asyncio.to_thread(stt.transcribe, seg.wav_bytes)
-            if tr is None:
-                return
-            t_stt = time.perf_counter() - t0
-            await hub.send({"type": "heard", "id": mid, "text": tr.text, "stt_lang": tr.language,
-                            "stt_ms": int(t_stt * 1000), "at": seg.started_at})
-            a = await asyncio.to_thread(brain.analyze, tr.text, tr.language)
+            if stt is not None:
+                tr = await asyncio.to_thread(stt.transcribe, seg.wav_bytes)
+                if tr is None:
+                    return
+                await hub.send({"type": "heard", "id": mid, "text": tr.text, "stt_lang": tr.language})
+                a = await asyncio.to_thread(brain.analyze, None, tr.text, tr.language)
+            else:
+                await hub.send({"type": "heard", "id": mid, "text": f"({seg.duration:.1f}s of speech)", "stt_lang": ""})
+                a = await asyncio.to_thread(brain.analyze, seg.wav_bytes)
             if a is None:
-                await hub.send({"type": "error", "id": mid, "message": "AI declined or returned nothing for this line."})
+                await hub.send({"type": "error", "id": mid, "message": "AI returned nothing for this line."})
+                return
+            if not a.is_speech:
+                await hub.send({"type": "drop", "id": mid})
                 return
             state["last_lang"] = a.language
             await hub.send({"type": "analysis", "id": mid, **a.model_dump(),
-                            "ai_ms": int((time.perf_counter() - t0 - t_stt) * 1000),
-                            "fast": brain.fast_mode})
+                            "ai_ms": int((time.perf_counter() - t0) * 1000)})
         except Exception as e:  # keep the pipeline alive no matter what
             traceback.print_exc()
             await hub.send({"type": "error", "id": mid, "message": f"{type(e).__name__}: {e}"})
@@ -108,7 +115,7 @@ def create_app() -> FastAPI:
         await ws.accept()
         hub.clients.add(ws)
         await ws.send_json({"type": "hello", "user_language": brain.user_language,
-                            "model": brain.model, "fast": brain.fast_mode})
+                            "model": brain.model})
         try:
             while True:
                 msg = await ws.receive_json()
@@ -118,9 +125,18 @@ def create_app() -> FastAPI:
                 elif kind == "used_reply":
                     brain.note_my_reply(msg.get("text", ""))
                 elif kind == "compose":
-                    target = msg.get("language") or state["last_lang"]
+                    text = msg.get("text", "")
+                    # "french: nice shot" forces a language; otherwise use whoever spoke last.
+                    m = re.match(r"^\s*([A-Za-z][A-Za-z ()-]{1,30}):\s*(.+)$", text)
+                    target = state["last_lang"]
+                    if m:
+                        target, text = m.group(1).strip(), m.group(2)
+                    if not target:
+                        await ws.send_json({"type": "composed", "language": "?", "romanized": "",
+                                            "text": "No one has spoken yet. Prefix a language, e.g. 'french: nice shot'"})
+                        continue
                     try:
-                        r = await asyncio.to_thread(brain.compose, msg.get("text", ""), target)
+                        r = await asyncio.to_thread(brain.compose, text, target)
                         await ws.send_json({"type": "composed", "language": target,
                                             **(r.model_dump() if r else {"text": "(declined)", "romanized": ""})})
                     except Exception as e:
