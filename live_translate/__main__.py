@@ -1,4 +1,4 @@
-"""Entry point:  python -m live_translate  [--list-devices] [--no-window] [--port N]"""
+"""Entry point:  python -m live_translate  [--list-devices] [--no-window] [--no-overlay] [--port N]"""
 
 from __future__ import annotations
 
@@ -39,6 +39,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="live_translate")
     ap.add_argument("--list-devices", action="store_true", help="show audio devices and exit")
     ap.add_argument("--no-window", action="store_true", help="don't auto-open the UI window")
+    ap.add_argument("--no-overlay", action="store_true", help="don't start the in-game overlay")
     ap.add_argument("--port", type=int, default=int(os.getenv("PORT", "8765")))
     args = ap.parse_args()
 
@@ -63,8 +64,18 @@ def main() -> None:
     url = f"http://127.0.0.1:{args.port}"
     if not args.no_window:
         threading.Thread(target=lambda: (time.sleep(1.2), open_window(url)), daemon=True).start()
+    overlay = None
+    if not args.no_overlay and os.getenv("OVERLAY", "1") not in ("0", "false", "False"):
+        overlay = subprocess.Popen([sys.executable, "-m", "live_translate.overlay",
+                                    "--url", f"ws://127.0.0.1:{args.port}/ws"],
+                                   cwd=str(Path(__file__).resolve().parent.parent))
+        print("In-game overlay on. Ctrl+Shift+1-8 copy a reply, Ctrl+Shift+O show/hide, Ctrl+Shift+I move it.")
     print(f"Live Translate running at {url}  (Ctrl+C to quit)")
-    uvicorn.run(create_app(), host="127.0.0.1", port=args.port, log_level="warning")
+    try:
+        uvicorn.run(create_app(), host="127.0.0.1", port=args.port, log_level="warning")
+    finally:
+        if overlay:
+            overlay.terminate()
 
 
 if __name__ == "__main__":

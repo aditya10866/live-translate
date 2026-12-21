@@ -5,6 +5,7 @@ A real-time interpreter for game voice chat (Windows). It listens to whatever yo
 - **Who's talking and in what language**: detected automatically and shown with a flag.
 - **What they said, the translation**, and **what they actually mean**: slang, sarcasm, callouts and tone.
 - **6–8 AI reply options in their language**, with pronunciation for non-Latin scripts and an English gloss. Click one or press `1`–`8` to copy it.
+- **An in-game overlay, like Discord's**: a see-through panel floats over the game with the latest translation and replies. Copy a reply with a hotkey without alt-tabbing (details below).
 - **A "say something" box**: type in English and get it back in their language, the way a player would say it. Start with `french: ...` to pick a language yourself.
 
 ```
@@ -34,6 +35,23 @@ copy .env.example .env   # then edit it
 
 The UI opens as a compact app window (Edge/Chrome `--app` mode). Drag it to your other monitor. It's also served at http://127.0.0.1:8765, so a browser tab works too.
 
+## In-game overlay
+
+The overlay starts with the app. It's a semi-transparent panel in the top-right corner of your main screen. Clicks pass straight through it, and it never takes focus away from the game.
+
+| Hotkey | Action |
+|---|---|
+| `Ctrl+Shift+1` … `8` | Copy reply 1–8 to the clipboard, then paste it in game chat with `Ctrl+V` |
+| `Ctrl+Shift+O` | Show or hide the overlay |
+| `Ctrl+Shift+I` | Interactive mode: drag the panel somewhere else. Press it again to lock it |
+| `Ctrl+Shift+C` | Clear the current card |
+
+After `OVERLAY_HIDE_SECONDS` without new speech, the card shrinks to a small status line.
+
+- **Set the game to *Borderless* or *Windowed fullscreen*.** In exclusive fullscreen, the game covers every other window, Discord's overlay included unless it hooks into the game.
+- It's an ordinary window drawn on top of the game. It doesn't inject anything into the game's process, so anti-cheat systems have nothing to flag.
+- Turn it off with `OVERLAY=0` or `--no-overlay`. It can also run alone: `python -m live_translate.overlay`.
+
 ## Options (`.env`)
 
 | Setting | Default | What it does |
@@ -44,9 +62,12 @@ The UI opens as a compact app window (Edge/Chrome `--app` mode). Drag it to your
 | `AUDIO_DEVICE` | *(blank)* | Blank = loopback of your default output. `python -m live_translate --list-devices` lists the others (pick a mic to translate people in the room) |
 | `SILENCE_MS` | 600 | Pause length that ends a sentence |
 | `VAD_SENSITIVITY` | 3.0 | Raise it if game sounds trigger cards |
+| `OVERLAY_POSITION` | top-right | `top-right`, `top-left`, `middle-right`, `middle-left` |
+| `OVERLAY_SCALE` / `OVERLAY_WIDTH` / `OVERLAY_OPACITY` | 1.0 / 380 / 0.88 | Size and see-through level of the overlay |
+| `OVERLAY_HOTKEY_MODS` | ctrl+shift | Modifier keys for the hotkeys, e.g. `ctrl+alt` if a game already uses Ctrl+Shift |
 | `STT_PROVIDER` | gemini | `groq` = transcribe with Groq Whisper first (needs `GROQ_API_KEY` and `pip install groq`) |
 
-Flags: `--no-window` (server only), `--port 9000`, `--list-devices`.
+Flags: `--no-window` (no second-monitor window), `--no-overlay`, `--port 9000`, `--list-devices`.
 
 ## Tips
 
