@@ -21,6 +21,9 @@ class Segment:
     wav_bytes: bytes
     duration: float
     started_at: float
+    seg_id: int = 0
+    final: bool = True  # False = in-progress snapshot while the person is still talking
+    samples: np.ndarray | None = None  # cleaned 16 kHz float32 audio (for local models)
 
 
 def list_devices() -> list[dict]:
@@ -124,13 +127,16 @@ class SpeechCapture:
         min_speech_ms: int = 300,
         max_seconds: float = 20.0,
         sensitivity: float = 3.0,
+        partial_ms: int = 0,
     ):
         self.device = device
         self.silence_ms = silence_ms
         self.min_speech_ms = min_speech_ms
         self.max_seconds = max_seconds
         self.sensitivity = sensitivity
+        self.partial_ms = partial_ms  # >0: also emit in-progress snapshots this often
         self.segments: "queue.Queue[Segment]" = queue.Queue()
+        self.partials: "queue.Queue[Segment]" = queue.Queue()
         self.level = 0.0  # 0..1, for the UI meter
         self.device_name = ""
         self._paused = threading.Event()
@@ -179,9 +185,13 @@ class SpeechCapture:
         finally:
             pa.terminate()
 
-    def _emit(self, frames: list[np.ndarray], rate: int, started: float) -> None:
+    def _emit(self, frames: list[np.ndarray], rate: int, started: float, seg_id: int, final: bool = True) -> None:
         audio = prepare_speech(np.concatenate(frames), rate)
-        self.segments.put(Segment(_encode_wav(audio), len(audio) / TARGET_RATE, started))
+        if not final:
+            # Snapshots only need raw samples; latest one wins, so drop stale ones still queued.
+            self.partials.put(Segment(b"", len(audio) / TARGET_RATE, started, seg_id, False, audio))
+            return
+        self.segments.put(Segment(_encode_wav(audio), len(audio) / TARGET_RATE, started, seg_id, True, audio))
 
     def _loop(self, stream, fpb: int, channels: int, rate: int) -> None:
         noise_floor = 0.004
@@ -193,6 +203,9 @@ class SpeechCapture:
         silence_limit = self.silence_ms // self.FRAME_MS
         min_frames = self.min_speech_ms // self.FRAME_MS
         max_frames = int(self.max_seconds * 1000 / self.FRAME_MS)
+        partial_frames = self.partial_ms // self.FRAME_MS if self.partial_ms else 0
+        since_partial = 0
+        seg_id = 0
 
         while not self._stop.is_set():
             raw = stream.read(fpb, exception_on_overflow=False)
@@ -213,6 +226,8 @@ class SpeechCapture:
                 if rms > start_bar:
                     speech, preroll = preroll, []
                     seg_start = time.time()
+                    seg_id += 1
+                    since_partial = 0
                     silent_frames = 0
                     speech_frames = 1
                 continue
@@ -224,15 +239,23 @@ class SpeechCapture:
             else:
                 silent_frames += 1
 
+            since_partial += 1
+            if (partial_frames and since_partial >= partial_frames and speech_frames >= min_frames
+                    and silent_frames < silence_limit):
+                since_partial = 0
+                self._emit(speech, rate, seg_start, seg_id, final=False)
+
             if silent_frames >= silence_limit:
                 if speech_frames >= min_frames:
                     # trim most of the trailing silence; keep ~150ms
-                    self._emit(speech[: len(speech) - max(0, silent_frames - 5)], rate, seg_start)
+                    self._emit(speech[: len(speech) - max(0, silent_frames - 5)], rate, seg_start, seg_id)
                 speech, speech_frames, silent_frames = [], 0, 0
             elif len(speech) >= max_frames:
                 # Very long monologue: cut at the quietest recent frame, carry the rest over.
                 tail = speech[-40:]
                 cut = len(speech) - len(tail) + int(np.argmin([np.mean(f**2) for f in tail]))
-                self._emit(speech[:cut], rate, seg_start)
+                self._emit(speech[:cut], rate, seg_start, seg_id)
                 speech = speech[cut:]
                 seg_start = time.time()
+                seg_id += 1
+                since_partial = 0

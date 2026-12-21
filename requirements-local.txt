@@ -1,0 +1,8 @@
+# Extra packages for ENGINE=local (offline, on your GPU). Install after requirements.txt.
+faster-whisper>=1.2
+ctranslate2>=4.6
+sentencepiece>=0.2
+huggingface_hub>=0.24
+# NVIDIA GPU libraries (cuBLAS + cuDNN for CUDA 12), ~1.3 GB. Skip these two on a PC without an NVIDIA GPU.
+nvidia-cublas-cu12
+nvidia-cudnn-cu12

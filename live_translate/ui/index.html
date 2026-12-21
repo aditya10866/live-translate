@@ -41,6 +41,9 @@
   .tr { font-size: 17px; font-weight: 600; margin-top: 2px; }
   .mean { color: var(--accent); font-size: 12.5px; margin-top: 4px; }
   .pending { color: var(--muted); font-style: italic; margin-top: 4px; }
+  .tr.live { color: #b9c3cf; font-weight: 500; }
+  .card.live { border-style: dashed; }
+  .tone:empty { display: none; }
 
   .replies { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
   .replies li { display: grid; grid-template-columns: 18px 1fr auto; gap: 2px 8px; padding: 6px 8px;
@@ -105,6 +108,20 @@ function handle(m) {
       $("dev").textContent = m.device || "";
       paused = m.paused; $("pause").textContent = paused ? "Resume" : "Pause";
       break;
+    case "status":
+      $("dev").textContent = m.text;
+      if ($("empty")) $("empty").textContent = m.text;
+      break;
+    case "partial": {
+      const c = card(m.id);
+      if (c.dataset.final) break;
+      c.classList.add("live");
+      c.querySelector(".lang").textContent = `${m.flag} ${m.language}`;
+      c.querySelector(".ms").textContent = "live";
+      c.querySelector(".orig").textContent = m.heard;
+      c.querySelector(".body").innerHTML = `<div class="tr live">${esc(m.translation)}</div>`;
+      break;
+    }
     case "heard": {
       const c = card(m.id);
       c.querySelector(".orig").textContent = m.text;
@@ -114,16 +131,18 @@ function handle(m) {
     }
     case "analysis": {
       const c = card(m.id);
+      c.dataset.final = "1";
+      c.classList.remove("live");
       lastLang = m.language;
       c.querySelector(".lang").textContent = `${m.flag} ${m.language}`;
       c.querySelector(".orig").textContent = m.heard;
       c.querySelector(".tone").textContent = m.tone;
       c.querySelector(".tone").className = `tone ${m.tone}`;
-      c.querySelector(".ms").textContent = `${m.ai_ms}ms`;
+      c.querySelector(".ms").textContent = m.detail ? `${m.ai_ms}ms (${m.detail})` : `${m.ai_ms}ms`;
       c.querySelector(".body").innerHTML = `
         <div class="tr">${esc(m.translation)}</div>
         ${m.meaning ? `<div class="mean">${esc(m.meaning)}</div>` : ""}
-        <ul class="replies"><div class="pending">replies&hellip;</div></ul>`;
+        <ul class="replies">${m.replies_pending ? `<div class="pending">replies&hellip;</div>` : ""}</ul>`;
       setLatest(m.id);
       break;
     }

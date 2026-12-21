@@ -38,6 +38,7 @@ def main() -> None:
 
     ap = argparse.ArgumentParser(prog="live_translate")
     ap.add_argument("--list-devices", action="store_true", help="show audio devices and exit")
+    ap.add_argument("--download-models", action="store_true", help="download the local Whisper + NLLB models (~2.3 GB)")
     ap.add_argument("--no-window", action="store_true", help="don't auto-open the UI window")
     ap.add_argument("--no-overlay", action="store_true", help="don't start the in-game overlay")
     ap.add_argument("--port", type=int, default=int(os.getenv("PORT", "8765")))
@@ -52,8 +53,24 @@ def main() -> None:
         print("\nSet AUDIO_DEVICE=<index> in .env to pick one (default: loopback of your default output).")
         return
 
-    if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
-        sys.exit("GEMINI_API_KEY is missing. Copy .env.example to .env and add your key (free at https://aistudio.google.com/apikey).")
+    if args.download_models:
+        from .local_engine import download_models
+
+        download_models()
+        return
+
+    local = os.getenv("ENGINE", "gemini").lower() == "local"
+    if local:
+        from .local_engine import DEFAULT_NLLB, DEFAULT_WHISPER
+
+        for d in (os.getenv("WHISPER_MODEL_DIR") or DEFAULT_WHISPER, os.getenv("NLLB_MODEL_DIR") or DEFAULT_NLLB):
+            if not (Path(d) / "model.bin").exists():
+                sys.exit(f"Local model missing in {d}. Run: python -m live_translate --download-models")
+        if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+            print("No GEMINI_API_KEY: running fully offline (translation only, no reply suggestions).")
+    elif not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+        sys.exit("GEMINI_API_KEY is missing. Copy .env.example to .env and add your key (free at https://aistudio.google.com/apikey),\n"
+                 "or set ENGINE=local to run offline on your GPU.")
     if os.getenv("STT_PROVIDER", "gemini").lower() == "groq" and not os.getenv("GROQ_API_KEY"):
         sys.exit("STT_PROVIDER=groq but GROQ_API_KEY is missing.")
 

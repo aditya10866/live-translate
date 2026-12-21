@@ -16,7 +16,7 @@ game audio ─► WASAPI loopback ─► VAD ─► clean-up (anti-aliased 16 kH
                          └── Gemini call B: 6-8 replies in their language ────────────── shown when ready
 ```
 
-Only one API key is needed (Gemini). Each card shows how long the translation and the replies took.
+Only one API key is needed (Gemini), or none at all in offline mode (below). Each card shows how long the translation and the replies took.
 
 ## Setup
 
@@ -34,6 +34,37 @@ copy .env.example .env   # then edit it
 ```
 
 The UI opens as a compact app window (Edge/Chrome `--app` mode). Drag it to your other monitor. It's also served at http://127.0.0.1:8765, so a browser tab works too.
+
+## Offline mode (local GPU, fastest)
+
+Set `ENGINE=local` to run speech recognition and translation on your own GPU, with no internet and no API key:
+
+- **Live text while they talk**: the transcript and translation update about every 0.4 s as the person speaks.
+- **Final translation ~0.2–0.3 s after they stop.** Measured on an RTX 5080 Laptop: speech-to-text 113–143 ms and translation 48–118 ms per sentence, plus the 450 ms pause that marks the end of a sentence.
+- **Set the language beforehand** with `SOURCE_LANGUAGE=ru` (or `Russian`). That skips language detection: in tests, speech-to-text took ~170 ms instead of ~260 ms on a long sentence, and it's more accurate. Leave it blank to auto-detect.
+- Reply suggestions still come from Gemini if `GEMINI_API_KEY` is set. They arrive a moment later and never slow down the translation. Without a key, or with `LOCAL_REPLIES=0`, it's fully offline (translation only).
+
+| Step | Model | Size |
+|---|---|---|
+| Speech to text + language | Whisper large-v3-turbo ([faster-whisper](https://github.com/SYSTRAN/faster-whisper), float16) | 1.6 GB |
+| Translation | NLLB-200 distilled 600M (CTranslate2) | 0.6 GB |
+
+**Setup:** double-click `setup-local.bat`. It installs the extra packages from `requirements-local.txt` (~1.4 GB, mostly NVIDIA's GPU libraries) and downloads both models into `models/` (~2.2 GB). Then set `ENGINE=local` in `.env` and run `run.bat`. The first start takes ~15 s while the GPU prepares the models. After that it's instant.
+
+### Requirements
+
+| | Minimum | Recommended |
+|---|---|---|
+| GPU | NVIDIA, 4 GB VRAM, recent driver | 6 GB+ VRAM (the models use ~3.6 GB while running) |
+| No NVIDIA GPU | Works on the CPU (`LOCAL_DEVICE=cpu`), but expect ~1–3 s per sentence | — |
+| RAM | 8 GB | 16 GB |
+| Disk | ~4 GB (packages + models) | — |
+| OS / Python | Windows 10/11, Python 3.10+ | — |
+
+Notes:
+- **NLLB-200 is licensed CC-BY-NC 4.0, so it's for non-commercial use only.** Whisper is MIT.
+- The models share the GPU with your game. If FPS drops, set `PARTIAL_MS=0` to turn off the live text. Only finished sentences are then processed.
+- Local mode translates faithfully, but it doesn't explain slang or tone the way Gemini does. Use `ENGINE=gemini` when that matters more than speed.
 
 ## In-game overlay
 
@@ -56,6 +87,9 @@ After `OVERLAY_HIDE_SECONDS` without new speech, the card shrinks to a small sta
 
 | Setting | Default | What it does |
 |---|---|---|
+| `ENGINE` | gemini | `gemini` (cloud) or `local` (offline on your GPU, see above) |
+| `SOURCE_LANGUAGE` | *(blank)* | The language the other players speak. Blank = auto-detect |
+| `PARTIAL_MS` | 400 | Local mode: how often the live text refreshes. `0` = off |
 | `USER_LANGUAGE` | English | Language used for translations and explanations |
 | `GEMINI_MODEL` | gemini-3.5-flash-lite | Fastest. `gemini-3.8-flash` is smarter with slang but slower |
 | `GEMINI_THINKING` | minimal | `minimal` is quickest. `low`/`medium`/`high` think more (3.8 Flash needs `low` or higher) |
@@ -63,7 +97,7 @@ After `OVERLAY_HIDE_SECONDS` without new speech, the card shrinks to a small sta
 | `EXPECTED_LANGUAGES` | *(blank)* | **Set this.** Languages you usually hear (e.g. `Russian, Portuguese`). Helps with short clips |
 | `GEMINI_REPLY_MODEL` | *(same)* | Use a different model just for the replies, e.g. `gemini-3.8-flash` for better replies while the translation stays fast |
 | `AUDIO_DEVICE` | *(blank)* | Blank = loopback of your default output. `python -m live_translate --list-devices` lists the others (pick a mic to translate people in the room) |
-| `SILENCE_MS` | 700 | Pause length that ends a sentence. Raise it if long sentences get split |
+| `SILENCE_MS` | 700 (local: 450) | Pause length that ends a sentence. Raise it if long sentences get split |
 | `MAX_SEGMENT_SECONDS` | 20 | Longest clip. A longer monologue is split at its quietest point |
 | `VAD_SENSITIVITY` | 3.0 | Raise it if game sounds trigger cards |
 | `OVERLAY_POSITION` | top-right | `top-right`, `top-left`, `middle-right`, `middle-left` |
@@ -71,7 +105,7 @@ After `OVERLAY_HIDE_SECONDS` without new speech, the card shrinks to a small sta
 | `OVERLAY_HOTKEY_MODS` | ctrl+shift | Modifier keys for the hotkeys, e.g. `ctrl+alt` if a game already uses Ctrl+Shift |
 | `STT_PROVIDER` | gemini | `groq` = transcribe with Groq Whisper first (needs `GROQ_API_KEY` and `pip install groq`) |
 
-Flags: `--no-window` (no second-monitor window), `--no-overlay`, `--port 9000`, `--list-devices`.
+Flags: `--download-models`, `--no-window` (no second-monitor window), `--no-overlay`, `--port 9000`, `--list-devices`.
 
 ## Tips
 

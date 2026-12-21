@@ -220,13 +220,13 @@ class Overlay:
         self.current = a
         self._clear_body()
         tone = a.get("tone", "")
-        self._set_header(f"{a.get('language', '?')}  ·  {tone}  ·  {a.get('ai_ms', 0)}ms",
-                         TONE_COLORS.get(tone, MUTED))
+        bits = [a.get("language", "?"), tone, "● live" if a.get("live") else f"{a.get('ai_ms', 0)}ms"]
+        self._set_header("  ·  ".join(b for b in bits if b), ACCENT if a.get("live") else TONE_COLORS.get(tone, MUTED))
         self._label(a.get("heard", ""), self.f_sub, MUTED, (2, 0))
         self._label(a.get("translation", ""), self.f_main, FG, (0, 0))
         if a.get("meaning"):
             self._label(a["meaning"], self.f_sub, ACCENT, (0, 4))
-        if "replies" not in a:
+        if "replies" not in a and a.get("replies_pending"):
             self._label("replies…", self.f_sub, MUTED, (2, 0))
         for i, r in enumerate(a.get("replies", [])[:8], 1):
             row = tk.Frame(self.body, bg=BG)
@@ -269,6 +269,13 @@ class Overlay:
                 self.pending_id = m.get("id")
                 if not self.body.winfo_children():  # only when collapsed; don't hide the last card
                     self._set_header("hearing someone…")
+            elif t == "partial":
+                if not (self.current and self.current.get("id") == m.get("id") and not self.current.get("live")):
+                    self.last_activity = time.time()
+                    self.render({**m, "live": True, "tone": "", "ai_ms": None})
+            elif t == "status":
+                if not self.body.winfo_children():
+                    self._set_header(m.get("text", ""))
             elif t == "analysis":
                 self.last_activity = time.time()
                 self.render(m)
